@@ -1,5 +1,5 @@
 // The VitePress CLI and its transitive dependencies are locked in the workspace.
-const repository = 'https://github.com/AbdullahZaher/vibress-studio'
+const repository = 'https://github.com/vibress/studio'
 
 const enSidebar = [
   {
@@ -42,16 +42,16 @@ const enSidebar = [
 export default {
   title: 'Vibress Studio',
   description: 'A reusable block-based editor, document model and safe renderers.',
-  base: '/vibress-studio/',
+  base: '/studio/',
   lang: 'en-US',
   lastUpdated: true,
   cleanUrls: true,
   sitemap: {
-    hostname: 'https://abdullahzaher.github.io/vibress-studio/',
+    hostname: 'https://vibress.github.io/studio/',
   },
   head: [
     ['meta', { name: 'theme-color', content: '#5564e9' }],
-    ['link', { rel: 'stylesheet', href: '/vibress-studio/custom.css' }],
+    ['link', { rel: 'stylesheet', href: '/studio/custom.css' }],
   ],
   markdown: { lineNumbers: true },
   themeConfig: {

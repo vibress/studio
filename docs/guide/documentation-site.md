@@ -22,6 +22,6 @@ The build must pass without dead internal links. Check mobile navigation, both l
 
 The workflow at `.github/workflows/docs-pages.yml` builds on pull requests and deploys after changes land on `main`. In repository **Settings → Pages → Build and deployment**, choose **GitHub Actions** as the source. Deployment requires GitHub Pages to be enabled for the repository.
 
-The intended production path is `https://abdullahzaher.github.io/vibress-studio/`, so the config sets `base: '/vibress-studio/'`. A custom domain requires updating `base`, the sitemap hostname and the stylesheet URL.
+The intended production path is `https://vibress.github.io/studio/`, so the config sets `base: '/studio/'`. A custom domain requires updating `base`, the sitemap hostname and the stylesheet URL.
 
 Do not insert live credentials or internal host-only implementation details in public docs. Verify examples against current source; [ADR-0001](/adr/0001-studio-canonical-runtime) describes the standalone/host boundary.
