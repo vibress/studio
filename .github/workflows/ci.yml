@@ -108,7 +108,7 @@ jobs:
       - name: Checkout pinned CMS release baseline (v1.2.0-beta.1)
         uses: actions/checkout@v4
         with:
-          repository: AbdullahZaher/vibress
+          repository: vibress/vibress
           ref: 3344f83f30dd23205abb596f4320857f4611812a
           path: .cms-g2-source
           persist-credentials: false
