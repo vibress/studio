@@ -286,7 +286,7 @@ function renderNodeToHtml(node: unknown, options: RenderOptions, slugTracker?: H
       const copyBtn = options.interactiveControls
         ? '<button type="button" class="studio-code-copy-btn" aria-label="Copy code">Copy</button>'
         : '';
-      return `<div class="studio-code-block"${langAttr}${elementStyleAttr(n)}><div class="studio-code-header"><span class="studio-code-lang">${escapeHtml(safeLang || 'code')}</span>${copyBtn}</div><pre><code>${codeHtml}</code></pre></div>`;
+      return `<div class="studio-code-block"${langAttr}${elementStyleAttr(n)}><div class="studio-code-header"><span class="studio-code-lang">${escapeHtml(safeLang || 'code')}</span>${copyBtn}</div><pre dir="ltr"><code>${codeHtml}</code></pre></div>`;
     }
 
     // Handle Studio Card Nodes (canonical type after normalization)
