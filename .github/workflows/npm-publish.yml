@@ -1,0 +1,186 @@
+name: Publish Studio Packages to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run only (pack, verify, compute SHA-256 + SRI SHA-512 manifest, skip live npm publish)
+        type: boolean
+        required: true
+        default: true
+      confirm_publish:
+        description: Type PUBLISH_VIBRESS_STUDIO to authorize live npm publication when dry_run is false
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Enforce live-publish authorization guardrails
+        if: ${{ !inputs.dry_run }}
+        env:
+          CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
+          GITHUB_REF_NAME_CHECK: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF_NAME_CHECK" != "refs/heads/main" ]; then
+            echo "::error::Live npm publication is restricted to refs/heads/main (got $GITHUB_REF_NAME_CHECK)."
+            exit 1
+          fi
+          if [ "$CONFIRM_PUBLISH" != "PUBLISH_VIBRESS_STUDIO" ]; then
+            echo "::error::Live npm publication requires confirm_publish=PUBLISH_VIBRESS_STUDIO."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.17.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify coherent Lexical engine pins
+        run: pnpm verify:lexical
+
+      - name: Build all Studio packages
+        run: pnpm build
+
+      - name: Verify package exports
+        run: pnpm verify:package-exports
+
+      - name: Smoke ESM/CJS consumers, SSR and CSS export paths
+        run: pnpm verify:consumer-imports
+
+      - name: Strict clean installed consumer (Bundler)
+        run: pnpm verify:packed-consumer
+
+      - name: Strict clean installed consumer (NodeNext)
+        run: pnpm verify:packed-consumer --strict-nodenext
+
+      - name: Pack 13 @vibress/studio-* tarballs and compute SHA-256 + SRI SHA-512 manifest
+        env:
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN_VAL: ${{ inputs.dry_run }}
+        run: |
+          node <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const { createHash } = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const outDir = path.resolve('release-artifacts');
+          fs.mkdirSync(outDir, { recursive: true });
+
+          const pkgDirs = fs
+            .readdirSync('packages')
+            .filter((d) => fs.existsSync(path.join('packages', d, 'package.json')))
+            .sort();
+
+          if (pkgDirs.length !== 13) {
+            throw new Error(`Expected 13 Studio packages, found ${pkgDirs.length}`);
+          }
+
+          const entries = [];
+          const sha256Lines = [];
+          const sriLines = [];
+
+          for (const dir of pkgDirs) {
+            const pkgDir = path.resolve('packages', dir);
+            const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+
+            if (!pkg.name?.startsWith('@vibress/studio-')) {
+              throw new Error(`Unexpected package name in packages/${dir}: ${pkg.name}`);
+            }
+            if (pkg.private === true) {
+              throw new Error(`${pkg.name} is still marked "private": true`);
+            }
+            if (pkg.publishConfig?.access !== 'public') {
+              throw new Error(`${pkg.name} must declare publishConfig.access = "public"`);
+            }
+            if (pkg.repository?.url !== 'https://github.com/vibress/studio.git') {
+              throw new Error(`${pkg.name} must declare repository.url = "https://github.com/vibress/studio.git" for npm provenance`);
+            }
+
+            const filename = `${dir}-${pkg.version}.tgz`;
+            const target = path.join(outDir, filename);
+            execFileSync('pnpm', ['pack', '--out', target], { cwd: pkgDir, stdio: 'inherit' });
+
+            const bytes = fs.readFileSync(target);
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            const sri = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+            entries.push({
+              name: pkg.name,
+              version: pkg.version,
+              directory: `packages/${dir}`,
+              filename,
+              bytes: bytes.length,
+              sha256,
+              integrity: sri,
+            });
+            sha256Lines.push(`${sha256}  ${filename}`);
+            sriLines.push(`${sri}  ${filename}`);
+          }
+
+          const manifest = {
+            schemaVersion: 1,
+            repository: 'vibress/studio',
+            commit: process.env.GITHUB_SHA_VAL,
+            workflowRunUrl: process.env.GITHUB_RUN_URL,
+            dryRun: process.env.DRY_RUN_VAL === 'true',
+            packageCount: entries.length,
+            packages: entries,
+          };
+
+          fs.writeFileSync(path.join(outDir, 'studio-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+          fs.writeFileSync(path.join(outDir, 'SHA256SUMS.txt'), sha256Lines.join('\n') + '\n');
+          fs.writeFileSync(path.join(outDir, 'SRI-SHA512.txt'), sriLines.join('\n') + '\n');
+          console.log(JSON.stringify(manifest, null, 2));
+          EOF
+
+      - name: Upload packed tarballs and integrity manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-npm-release-${{ github.sha }}
+          path: release-artifacts/
+          retention-days: 30
+
+      - name: Dry-run pnpm publish (no registry mutation)
+        if: ${{ inputs.dry_run }}
+        run: pnpm --filter './packages/*' publish --dry-run --no-git-checks
+
+      - name: Publish 13 @vibress/studio-* packages to npm with Sigstore provenance
+        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' && inputs.confirm_publish == 'PUBLISH_VIBRESS_STUDIO' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: 'true'
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not set; removing empty authToken entry to use npm Trusted Publishing (OIDC)."
+            if [ -f "${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}" ]; then
+              sed -i '/_authToken=/d' "${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
+            fi
+          fi
+          pnpm --filter './packages/*' publish --provenance --access public --no-git-checks
