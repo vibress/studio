@@ -2,7 +2,6 @@
   "name": "@vibress/studio-card-definitions",
   "version": "0.1.0",
   "license": "MIT",
-  "private": true,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -27,5 +26,14 @@
     "tags": [
       "type:platform"
     ]
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vibress/studio.git",
+    "directory": "packages/studio-card-definitions"
   }
 }
