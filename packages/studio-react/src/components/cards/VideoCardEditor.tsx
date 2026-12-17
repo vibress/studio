@@ -194,6 +194,8 @@ export function VideoCardEditor({ nodeKey, cardData }: Props) {
     >
       {pickerFailure}
       <StudioMediaFloatingToolbar
+        portal
+        groupLabel="Video controls"
         onChange={requestMedia ? handleChangeFromLibrary : undefined}
         changeLabel="Change"
         changeTitle="Change video from library"
