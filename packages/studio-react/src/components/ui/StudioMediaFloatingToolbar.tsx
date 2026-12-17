@@ -309,20 +309,6 @@ export const StudioMediaFloatingToolbar: React.FC<
   }, [isPopoverOpen]);
 
   useEffect(() => {
-    const toolbar = containerRef.current;
-    if (!toolbar) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      event.stopPropagation();
-      if (event.key === "Escape" && isPopoverOpen) {
-        event.preventDefault();
-        closeMetadataDialog();
-      }
-    };
-    toolbar.addEventListener("keydown", handleKeyDown);
-    return () => toolbar.removeEventListener("keydown", handleKeyDown);
-  }, [closeMetadataDialog, isPopoverOpen]);
-
-  useEffect(() => {
     if (!isPopoverOpen) return;
     const dialog = metadataDialogRef.current;
     const firstFocusable = dialog?.querySelector<HTMLElement>(
@@ -346,6 +332,13 @@ export const StudioMediaFloatingToolbar: React.FC<
       data-studio-toolbar="true"
       data-visible={isForcedVisible ? "true" : "false"}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape" && isPopoverOpen) {
+          event.preventDefault();
+          closeMetadataDialog();
+        }
+      }}
       onPointerEnter={() => setIsAnchorHovered(true)}
       onPointerLeave={(event) => {
         if (
