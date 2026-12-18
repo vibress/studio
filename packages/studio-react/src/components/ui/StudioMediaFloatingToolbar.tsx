@@ -47,6 +47,7 @@ export interface StudioMediaFloatingToolbarProps {
   /** Selection / focus state from card */
   isSelected?: boolean | undefined;
   disabled?: boolean | undefined;
+  /** Contextual accessible name for this card's control group. */
   groupLabel?: string | undefined;
   /** Render after card content in a portal local to the originating card. */
   portal?: boolean | undefined;
@@ -325,6 +326,7 @@ export const StudioMediaFloatingToolbar: React.FC<
         subtree: true,
         characterData: true,
       });
+      // Resource events do not bubble; capture them before media shifts the card.
       editorRoot.addEventListener("load", updatePortalPosition, true);
       editorRoot.addEventListener(
         "loadedmetadata",

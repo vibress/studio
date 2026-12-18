@@ -3,12 +3,14 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import {
+  $createNodeSelection,
   $createParagraphNode,
   $createRangeSelection,
   $createTextNode,
   $getRoot,
   $getSelection,
   $isRangeSelection,
+  $isNodeSelection,
   $setSelection,
   ParagraphNode,
   TextNode,
@@ -72,5 +74,24 @@ describe('StudioCardComponent media toolbar focus', () => {
       fireEvent.focus(trigger);
     });
     expect(testEditor.getEditorState().read(() => $isRangeSelection($getSelection()))).toBe(true);
+
+    // Preserve the already-merged #51 behavior: outside clicks clear only
+    // the card's node selection, while toolbar clicks leave it alone.
+    await act(async () => {
+      testEditor.update(() => {
+        const selection = $createNodeSelection();
+        selection.add('toolbar-focus-card');
+        $setSelection(selection);
+      }, { discrete: true });
+    });
+    const cardSelected = () => testEditor.getEditorState().read(() => {
+      const selection = $getSelection();
+      return $isNodeSelection(selection) && selection.has('toolbar-focus-card');
+    });
+    expect(cardSelected()).toBe(true);
+    await act(async () => { fireEvent.mouseDown(icon); });
+    expect(cardSelected()).toBe(true);
+    await act(async () => { fireEvent.mouseDown(document.body); });
+    expect(cardSelected()).toBe(false);
   });
 });

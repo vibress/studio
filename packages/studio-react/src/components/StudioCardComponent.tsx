@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection';
 import { mergeRegister } from '@lexical/utils';
@@ -47,6 +47,36 @@ export function StudioCardComponent({
   const [editor] = useLexicalComposerContext();
   const [isSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
   const selectionFrame = useRef<number | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  // Clicking outside the editor (e.g. the post title field) does not update
+  // Lexical's node selection, so clear this card's selection explicitly.
+  useEffect(() => {
+    const handleMouseDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (cardRef.current?.contains(event.target)) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          '[role="dialog"], .studio-glassy-menu, [data-studio-toolbar]',
+        )
+      ) {
+        return;
+      }
+      if (selectionFrame.current !== null) {
+        cancelAnimationFrame(selectionFrame.current);
+        selectionFrame.current = null;
+      }
+      editor.update(() => {
+        const selection = $getSelection();
+        if ($isNodeSelection(selection) && selection.has(nodeKey)) {
+          selection.delete(nodeKey);
+        }
+      });
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    return () => document.removeEventListener("mousedown", handleMouseDown);
+  }, [editor, nodeKey]);
 
   const onDelete = useCallback(
     (payload: KeyboardEvent) => {
@@ -135,9 +165,11 @@ export function StudioCardComponent({
   );
 
   const handleFocusCapture = useCallback((event: React.FocusEvent) => {
+    // Focus within the media toolbar/popover must not replace the editor's
+    // selection with a node selection; the toolbar preserves it explicitly.
     if (
       event.target instanceof Element &&
-      event.target.closest('[data-studio-toolbar]')
+      event.target.closest("[data-studio-toolbar]")
     ) {
       return;
     }
@@ -163,6 +195,7 @@ export function StudioCardComponent({
   if (InteractiveEditor) {
     return (
       <div
+        ref={cardRef}
         data-studio-card={cardType}
         role="region"
         aria-label={`${cardType} card`}
@@ -190,6 +223,7 @@ export function StudioCardComponent({
 
   return (
     <div
+      ref={cardRef}
       data-studio-card={cardType}
       role="group"
       aria-label={cardType + ' card'}
