@@ -246,6 +246,8 @@ export function GalleryCardEditor({ nodeKey, cardData }: Props) {
         }}
       >
         <StudioMediaFloatingToolbar
+          portal
+          groupLabel="Gallery controls"
           onChange={requestMedia ? handleChangeFromLibrary : undefined}
           changeLabel="Add Images"
           changeTitle="Add images from library"

@@ -166,6 +166,8 @@ export function AudioCardEditor({ nodeKey, cardData }: Props) {
     >
       {pickerFailure}
       <StudioMediaFloatingToolbar
+        portal
+        groupLabel="Audio controls"
         onChange={requestMedia ? handleChangeFromLibrary : undefined}
         changeLabel="Change"
         changeTitle="Change audio from library"
