@@ -2,8 +2,14 @@ import { test, expect } from '@playwright/test';
 import { openHarness, insertCardViaSlash, TEST_IMAGE } from './helpers';
 
 test.describe('Card-local media controls', () => {
-  for (const direction of ['ltr', 'rtl'] as const) {
-    test(`image media controls follow card direction and restore keyboard focus (${direction})`, async ({ page }) => {
+  for (const scenario of [
+    { direction: 'ltr', container: 'viewport' },
+    { direction: 'rtl', container: 'viewport' },
+    { direction: 'ltr', container: 'filter' },
+    { direction: 'rtl', container: 'transform' },
+  ] as const) {
+    const { direction, container } = scenario;
+    test(`image media controls follow card direction and restore keyboard focus (${direction}, ${container})`, async ({ page }) => {
       await page.setViewportSize({ width: 1024, height: 768 });
       await openHarness(page);
       if (direction === 'rtl') {
@@ -24,6 +30,14 @@ test.describe('Card-local media controls', () => {
           (figure as HTMLElement).style.direction = 'rtl';
           window.dispatchEvent(new Event('scroll'));
         });
+      }
+
+      if (container !== 'viewport') {
+        await card.evaluate((figure, mode) => {
+          if (mode === 'filter') figure.style.backdropFilter = 'blur(4px)';
+          else if (figure.parentElement) figure.parentElement.style.transform = 'translate(24px, 16px)';
+          window.dispatchEvent(new Event('scroll'));
+        }, container);
       }
 
       // The group must stay within the figure and use its contextual name.
@@ -47,6 +61,10 @@ test.describe('Card-local media controls', () => {
       await page.keyboard.press('Space');
       const dialog = controls.getByRole('dialog', { name: 'Edit alt text and caption' });
       await expect(dialog).toBeVisible();
+      await expect.poll(async () => dialog.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return Math.max(0, -r.left, -r.top, r.right - innerWidth, r.bottom - innerHeight);
+      })).toBeLessThanOrEqual(2);
       await expect.poll(async () => dialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);

@@ -138,9 +138,9 @@ export function StudioCardComponent({
   );
 
   const isInteractiveTarget = (target: EventTarget | null): boolean => {
-    if (!(target instanceof HTMLElement)) return false;
+    if (!(target instanceof Element)) return false;
     // Inside popovers, toolbars, or nested form inputs: keep native interactive behavior
-    if (target.closest('.studio-glassy-menu, .floating-card-action-popup, form, input, textarea, select')) {
+    if (target.closest('.studio-glassy-menu, [data-studio-toolbar], .floating-card-action-popup, form, input, textarea, select')) {
       return true;
     }
     // Nested Lexical editors (e.g. caption editors) are also interactive.

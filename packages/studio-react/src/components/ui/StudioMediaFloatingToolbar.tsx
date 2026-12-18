@@ -49,10 +49,47 @@ export interface StudioMediaFloatingToolbarProps {
   disabled?: boolean | undefined;
   /** Contextual accessible name for this card's control group. */
   groupLabel?: string | undefined;
-  /** Render outside Lexical's contenteditable textbox so controls remain exposed. */
+  /** Render after card content in a portal local to the originating card. */
   portal?: boolean | undefined;
   className?: string | undefined;
   children?: React.ReactNode | undefined;
+}
+
+interface EditorSelection {
+  root: HTMLElement;
+  anchorNode: Node;
+  anchorOffset: number;
+  focusNode: Node;
+  focusOffset: number;
+}
+
+// Filters, transforms and containment can make fixed descendants relative to
+// an ancestor's padding box rather than the viewport. Account for translation,
+// scrolling, borders and axis-aligned scaling without moving the card portal.
+function fixedCoordinateSpace(anchor: HTMLElement) {
+  for (let element: HTMLElement | null = anchor; element; element = element.parentElement) {
+    const style = getComputedStyle(element);
+    const active = (value: string) => Boolean(value && value !== "none");
+    if (
+      active(style.transform) || active(style.perspective) ||
+      active(style.filter) || active(style.backdropFilter) ||
+      active(style.translate) || active(style.rotate) || active(style.scale) ||
+      /\b(layout|paint|strict|content)\b/.test(style.contain) ||
+      /\b(transform|perspective|filter|backdrop-filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
+      style.contentVisibility === "auto"
+    ) {
+      const rect = element.getBoundingClientRect();
+      const scaleX = element.offsetWidth ? rect.width / element.offsetWidth || 1 : 1;
+      const scaleY = element.offsetHeight ? rect.height / element.offsetHeight || 1 : 1;
+      return {
+        left: rect.left + (element.clientLeft - element.scrollLeft) * scaleX,
+        top: rect.top + (element.clientTop - element.scrollTop) * scaleY,
+        scaleX,
+        scaleY,
+      };
+    }
+  }
+  return { left: 0, top: 0, scaleX: 1, scaleY: 1 };
 }
 
 export const StudioMediaFloatingToolbar: React.FC<
@@ -85,15 +122,18 @@ export const StudioMediaFloatingToolbar: React.FC<
   const anchorRef = useRef<HTMLElement | null>(null);
   const metadataBtnRef = useRef<HTMLButtonElement>(null);
   const metadataDialogRef = useRef<HTMLDivElement>(null);
-  const editorSelectionRef = useRef<Range | null>(null);
+  const editorSelectionRef = useRef<EditorSelection | null>(null);
   const metadataId = useId();
   const metadataTriggerId = `${metadataId}-trigger`;
   const metadataDialogId = `${metadataId}-dialog`;
-  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [portalAnchor, setPortalAnchor] = useState<HTMLElement | null>(null);
   const [portalPosition, setPortalPosition] = useState<{
     top: number;
     left: number;
+    cssTop: number;
+    cssLeft: number;
+    scaleX: number;
+    scaleY: number;
   } | null>(null);
   const [metadataDialogPosition, setMetadataDialogPosition] = useState<{
     top: number;
@@ -102,31 +142,44 @@ export const StudioMediaFloatingToolbar: React.FC<
 
   const captureEditorSelection = useCallback(() => {
     const selection = window.getSelection();
-    editorSelectionRef.current = selection?.rangeCount
-      ? selection.getRangeAt(0).cloneRange()
-      : null;
+    const card = anchorRef.current;
+    const root = card?.closest<HTMLElement>('[contenteditable="true"]');
+    editorSelectionRef.current = null;
+    if (!root || !selection?.anchorNode || !selection.focusNode ||
+        !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return;
+    // Other nested editors are not owned by this card; its own caption is.
+    const owns = (node: Node) => {
+      const editable = (node instanceof Element ? node : node.parentElement)?.closest('[contenteditable="true"]');
+      return editable === root || Boolean(editable && card?.contains(editable));
+    };
+    if (!owns(selection.anchorNode) || !owns(selection.focusNode)) return;
+    editorSelectionRef.current = {
+      root,
+      anchorNode: selection.anchorNode,
+      anchorOffset: selection.anchorOffset,
+      focusNode: selection.focusNode,
+      focusOffset: selection.focusOffset,
+    };
   }, []);
 
   const restoreEditorSelection = useCallback(() => {
-    const range = editorSelectionRef.current;
-    if (
-      !range ||
-      !range.startContainer.isConnected ||
-      !range.endContainer.isConnected
-    ) {
-      return;
-    }
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
+    const saved = editorSelectionRef.current;
+    if (!saved || !saved.root.isConnected ||
+        !saved.root.contains(saved.anchorNode) || !saved.root.contains(saved.focusNode)) return;
+    // Editing while the dialog is open can invalidate a saved offset.
+    const length = (node: Node) => node.nodeType === Node.TEXT_NODE
+      ? node.textContent?.length ?? 0 : node.childNodes.length;
+    if (saved.anchorOffset > length(saved.anchorNode) || saved.focusOffset > length(saved.focusNode)) return;
+    window.getSelection()?.setBaseAndExtent(
+      saved.anchorNode, saved.anchorOffset, saved.focusNode, saved.focusOffset,
+    );
   }, []);
 
   const focusWithEditorSelection = useCallback(
     (element: HTMLElement | null) => {
       element?.focus();
       restoreEditorSelection();
-      // addRange focuses the editable root in Chromium; restore control focus
-      // without dropping the editor selection.
+      // Restoring a selection can refocus the editor root in Chromium.
       if (element && document.activeElement !== element) element.focus();
     },
     [restoreEditorSelection],
@@ -150,10 +203,8 @@ export const StudioMediaFloatingToolbar: React.FC<
     const anchor = anchorRef.current;
     if (!anchor) return;
     setPortalAnchor(anchor);
-    setPortalTarget(anchor);
     return () => {
       setPortalAnchor(null);
-      setPortalTarget(null);
       setPortalPosition(null);
     };
   }, [portal]);
@@ -188,7 +239,7 @@ export const StudioMediaFloatingToolbar: React.FC<
       getComputedStyle(portalAnchor).direction === "rtl"
         ? rect.left + 12
         : rect.right - toolbarWidth - 12;
-    const position = {
+    const viewportPosition = {
       top: Math.min(
         Math.max(8, rect.top + 12),
         Math.max(8, window.innerHeight - toolbarHeight - 8),
@@ -198,8 +249,18 @@ export const StudioMediaFloatingToolbar: React.FC<
         Math.max(8, window.innerWidth - toolbarWidth - 8),
       ),
     };
+    const space = fixedCoordinateSpace(portalAnchor);
+    const position = {
+      ...viewportPosition,
+      cssTop: (viewportPosition.top - space.top) / space.scaleY,
+      cssLeft: (viewportPosition.left - space.left) / space.scaleX,
+      scaleX: space.scaleX,
+      scaleY: space.scaleY,
+    };
     setPortalPosition((current) =>
-      current?.top === position.top && current.left === position.left
+      current?.top === position.top && current.left === position.left &&
+      current.cssTop === position.cssTop && current.cssLeft === position.cssLeft &&
+      current.scaleX === position.scaleX && current.scaleY === position.scaleY
         ? current
         : position,
     );
@@ -237,8 +298,8 @@ export const StudioMediaFloatingToolbar: React.FC<
       Math.max(8, window.innerHeight - dialogRect.height - 8),
     );
     const position = {
-      top: clampedTop - portalPosition.top,
-      left: left - portalPosition.left,
+      top: (clampedTop - portalPosition.top) / portalPosition.scaleY - toolbar.clientTop,
+      left: (left - portalPosition.left) / portalPosition.scaleX - toolbar.clientLeft,
     };
     setMetadataDialogPosition((current) =>
       current?.top === position.top && current.left === position.left
@@ -315,22 +376,6 @@ export const StudioMediaFloatingToolbar: React.FC<
     };
   }, [isPopoverOpen]);
 
-  // Keep toolbar key events from reaching Lexical's contenteditable root
-  // handlers (which would intercept Enter/Space on buttons and dialog inputs).
-  useEffect(() => {
-    const toolbar = containerRef.current;
-    if (!toolbar) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      event.stopPropagation();
-      if (event.key === "Escape" && isPopoverOpen) {
-        event.preventDefault();
-        closeMetadataDialog();
-      }
-    };
-    toolbar.addEventListener("keydown", handleKeyDown);
-    return () => toolbar.removeEventListener("keydown", handleKeyDown);
-  }, [closeMetadataDialog, isPopoverOpen]);
-
   useEffect(() => {
     if (!isPopoverOpen) return;
     const dialog = metadataDialogRef.current;
@@ -355,6 +400,13 @@ export const StudioMediaFloatingToolbar: React.FC<
       data-studio-toolbar="true"
       data-visible={isForcedVisible ? "true" : "false"}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape" && isPopoverOpen) {
+          event.preventDefault();
+          closeMetadataDialog();
+        }
+      }}
       onPointerEnter={() => setIsAnchorHovered(true)}
       onPointerLeave={(event) => {
         if (
@@ -369,8 +421,8 @@ export const StudioMediaFloatingToolbar: React.FC<
         portal && portalPosition
           ? {
               position: "fixed",
-              top: `${portalPosition.top}px`,
-              left: `${portalPosition.left}px`,
+              top: `${portalPosition.cssTop}px`,
+              left: `${portalPosition.cssLeft}px`,
             }
           : undefined
       }
@@ -550,7 +602,7 @@ export const StudioMediaFloatingToolbar: React.FC<
     </div>
   );
 
-  return portal && portalTarget && portalPosition
-    ? createPortal(toolbar, portalTarget)
+  return portal && portalAnchor && portalPosition
+    ? createPortal(toolbar, portalAnchor)
     : toolbar;
 };
