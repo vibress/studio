@@ -2,7 +2,6 @@
   "name": "@vibress/studio-utils",
   "version": "0.1.0",
   "license": "MIT",
-  "private": true,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
@@ -12,7 +11,7 @@
   "dependencies": {
     "markdown-it": "14.3.3",
     "parse5": "^7.3.0",
-    "semver": "^7.6.3"
+    "semver": "^7.8.6"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.1.2",
@@ -33,5 +32,14 @@
   },
   "files": [
     "dist"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vibress/studio.git",
+    "directory": "packages/studio-utils"
+  }
 }

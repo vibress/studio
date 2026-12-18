@@ -150,6 +150,73 @@ describe("StudioMediaFloatingToolbar portal", () => {
     host.removeEventListener("keydown", editorKeyDown);
   });
 
+  it("restores a backward selection in an editor caption", async () => {
+    const { figure, toolbar } = await mountToolbar();
+    const caption = document.createElement("div");
+    caption.contentEditable = "true";
+    caption.textContent = "Arabic العربية";
+    figure.prepend(caption);
+    const text = caption.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(text, 10, text, 2);
+    const trigger = toolbar.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    await act(async () => trigger.click());
+    const dialog = toolbar.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(10);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(2);
+  });
+
+  it("does not restore a selection from another editor", async () => {
+    const first = await mountToolbar();
+    const second = await mountToolbar();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(second.selectionSource);
+    const trigger = first.toolbar.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    await act(async () => trigger.click());
+    selection.removeAllRanges();
+    const dialog = first.toolbar.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    // Focusing a control may produce a new caret, but must not restore
+    // the other editor's saved selection.
+    expect(second.host.contains(selection.anchorNode)).toBe(false);
+    expect(second.host.contains(selection.focusNode)).toBe(false);
+  });
+
+  it("converts viewport coordinates inside a transformed card", async () => {
+    const { figure, toolbar, setBounds } = await mountToolbar({ direction: "rtl" });
+    figure.style.transform = "translateX(20px)";
+    await act(async () => window.dispatchEvent(new Event("scroll")));
+    expect(toolbar.style.left).toBe("12px");
+    expect(toolbar.style.top).toBe("12px");
+    setBounds({ top: 96, y: 96, bottom: 216 });
+    await act(async () => window.dispatchEvent(new Event("scroll")));
+    expect(toolbar.style.top).toBe("12px");
+  });
+
+  it("isolates closed toolbar keyboard events and restores hover visibility", async () => {
+    const { figure, host, toolbar } = await mountToolbar();
+    const editorKeyDown = vi.fn();
+    host.addEventListener("keydown", editorKeyDown);
+    const trigger = toolbar.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    expect(trigger.tabIndex).toBe(0);
+    for (const key of [" ", "Enter", "Backspace"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      trigger.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(editorKeyDown).not.toHaveBeenCalled();
+    expect(figure.lastElementChild).toBe(toolbar);
+    await act(async () => figure.dispatchEvent(new Event("pointerenter")));
+    expect(toolbar.dataset.visible).toBe("true");
+    const leave = new Event("pointerleave");
+    Object.defineProperty(leave, "relatedTarget", { value: toolbar });
+    await act(async () => figure.dispatchEvent(leave));
+    expect(toolbar.dataset.visible).toBe("true");
+  });
+
   it("repositions on scroll and captured media load events in RTL", async () => {
     const { toolbar, setBounds, precedingImage, precedingVideo } =
       await mountToolbar({ direction: "rtl", withPrecedingMedia: true });

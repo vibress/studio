@@ -64,8 +64,12 @@ describe('StudioCardComponent media toolbar focus', () => {
     });
 
     expect(testEditor.getEditorState().read(() => $isRangeSelection($getSelection()))).toBe(true);
+    const trigger = screen.getByRole('button', { name: 'Edit alt text and caption' });
+    const icon = trigger.querySelector('svg');
+    if (!icon) throw new Error('Expected metadata icon');
     await act(async () => {
-      fireEvent.focus(screen.getByRole('button', { name: 'Edit alt text and caption' }));
+      expect(fireEvent.mouseDown(icon)).toBe(true);
+      fireEvent.focus(trigger);
     });
     expect(testEditor.getEditorState().read(() => $isRangeSelection($getSelection()))).toBe(true);
   });

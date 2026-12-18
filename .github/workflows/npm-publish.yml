@@ -1,0 +1,154 @@
+name: Publish Studio Packages to npm
+
+# Authentication options for live npm publication (do NOT use deprecated npm Automation Tokens):
+# 1. Preferred: npm Trusted Publishing (OIDC) bound to vibress/studio + .github/workflows/npm-publish.yml.
+#    Requires only the job-scoped `id-token: write` permission below and zero stored npm secrets.
+# 2. Fallback: Repository secret `NPM_TOKEN` configured with an npm Granular Access Token
+#    scoped to @vibress/studio-* with read/write publish permission and 2FA bypass for CI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run only (pack, verify, compute SHA-256 + SRI SHA-512 manifest, skip live npm publish)
+        type: boolean
+        required: true
+        default: true
+      confirm_publish:
+        description: Type PUBLISH_VIBRESS_STUDIO to authorize live npm publication when dry_run is false
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-pack:
+    name: Verify, pack, and attest tarballs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Enforce live-publish authorization guardrails
+        if: ${{ !inputs.dry_run }}
+        env:
+          CONFIRM_PUBLISH: ${{ inputs.confirm_publish }}
+          GITHUB_REF_NAME_CHECK: ${{ github.ref }}
+        run: |
+          if [ "$GITHUB_REF_NAME_CHECK" != "refs/heads/main" ]; then
+            echo "::error::Live npm publication is restricted to refs/heads/main (got $GITHUB_REF_NAME_CHECK)."
+            exit 1
+          fi
+          if [ "$CONFIRM_PUBLISH" != "PUBLISH_VIBRESS_STUDIO" ]; then
+            echo "::error::Live npm publication requires confirm_publish=PUBLISH_VIBRESS_STUDIO."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.17.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify release publish script unit tests
+        run: node --test tests/studio-release-publish.test.mjs
+
+      - name: Verify coherent Lexical engine pins
+        run: pnpm verify:lexical
+
+      - name: Build all Studio packages
+        run: pnpm build
+
+      - name: Verify package exports
+        run: pnpm verify:package-exports
+
+      - name: Smoke ESM/CJS consumers, SSR and CSS export paths
+        run: pnpm verify:consumer-imports
+
+      - name: Strict clean installed consumer (Bundler)
+        run: pnpm verify:packed-consumer
+
+      - name: Strict clean installed consumer (NodeNext)
+        run: pnpm verify:packed-consumer --strict-nodenext
+
+      - name: Pack 13 @vibress/studio-* tarballs in topological order and generate integrity manifests
+        env:
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN_VAL: ${{ inputs.dry_run }}
+        run: node scripts/studio-release-publish.mjs pack --out-dir release-artifacts
+
+      - name: Verify packed tarballs against manifest, SHA256SUMS.txt, and SRI-SHA512.txt
+        run: node scripts/studio-release-publish.mjs verify-artifacts --out-dir release-artifacts
+
+      - name: Upload packed tarballs and integrity manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-npm-release-${{ github.sha }}
+          path: release-artifacts/
+          retention-days: 30
+
+  publish:
+    name: Publish exact verified tarballs to npm
+    needs: verify-and-pack
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' && inputs.confirm_publish == 'PUBLISH_VIBRESS_STUDIO' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository (release scripts only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js with npm registry config
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download exact verified tarballs and integrity manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: studio-npm-release-${{ github.sha }}
+          path: release-artifacts/
+
+      - name: Verify downloaded tarballs against SHA256SUMS.txt and SRI-SHA512.txt
+        run: node scripts/studio-release-publish.mjs verify-artifacts --out-dir release-artifacts
+
+      - name: Publish exact verified @vibress/studio-* tarballs in topological order with provenance
+        env:
+          # Supports npm Trusted Publishing (OIDC, preferred) when NPM_TOKEN is unset,
+          # or an npm Granular Access Token in secrets.NPM_TOKEN (never deprecated Automation Tokens).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: 'true'
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not set; removing empty _authToken entry to use npm Trusted Publishing (OIDC)."
+            if [ -f "${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}" ]; then
+              sed -i '/_authToken=/d' "${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
+            fi
+          fi
+          node scripts/studio-release-publish.mjs publish --out-dir release-artifacts
+
+      - name: Verify published registry integrity and Sigstore provenance attestations
+        run: node scripts/studio-release-publish.mjs verify-registry --out-dir release-artifacts

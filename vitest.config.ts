@@ -6,7 +6,14 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     fileParallelism: false,
-    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**', 'playwright-report/**', 'test-results/**'],
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      'e2e/**',
+      'playwright-report/**',
+      'test-results/**',
+      'tests/studio-release-publish.test.mjs',
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'html'],
