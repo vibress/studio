@@ -503,11 +503,18 @@ export function queryRegistryIntegrity(spec, options = {}) {
     throw new Error(`Failed to parse npm dist.integrity JSON for ${spec}: ${error.message}`);
   }
 
-  if (typeof parsed !== 'string' || !parsed.startsWith('sha512-')) {
-    throw new Error(`Invalid dist.integrity returned by npm for ${spec}: ${JSON.stringify(parsed)}`);
+  let integrity;
+  try {
+    integrity = normalizeSingleDocument(parsed, spec, 'dist.integrity value');
+  } catch (error) {
+    throw new Error(`Unexpected npm dist.integrity response for ${spec}: ${error.message}`);
   }
 
-  return { status: 'found', integrity: parsed };
+  if (typeof integrity !== 'string' || !integrity.startsWith('sha512-')) {
+    throw new Error(`Invalid dist.integrity returned by npm for ${spec}: ${JSON.stringify(integrity)}`);
+  }
+
+  return { status: 'found', integrity };
 }
 
 /**
@@ -596,20 +603,24 @@ export function hasValidProvenanceAttestation(dist) {
 }
 
 /**
- * Normalize `npm view <exact-spec> dist --json` output. npm has returned both a
- * single dist object and a one-element array of dist objects depending on
- * version; never guess when more than one document is returned.
+ * Normalize `npm view <exact-spec> <field> --json` output. npm has returned both
+ * a single value and a one-element array depending on version; never guess when
+ * more than one document is returned.
  */
-function normalizeDistDocument(parsed, spec) {
+function normalizeSingleDocument(parsed, spec, label) {
   if (Array.isArray(parsed)) {
     if (parsed.length !== 1) {
       throw new Error(
-        `Expected exactly one dist document for ${spec} from npm view, received ${parsed.length}; refusing to guess`,
+        `Expected exactly one ${label} for ${spec} from npm view, received ${parsed.length}; refusing to guess`,
       );
     }
     return parsed[0];
   }
   return parsed;
+}
+
+function normalizeDistDocument(parsed, spec) {
+  return normalizeSingleDocument(parsed, spec, 'dist document');
 }
 
 /**

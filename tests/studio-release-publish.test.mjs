@@ -13,6 +13,7 @@ import {
   computePublishOrder,
   discoverStudioPackages,
   publishVerifiedTarballs,
+  queryRegistryIntegrity,
   verifyArtifacts,
   verifyRegistryPostPublish,
 } from '../scripts/studio-release-publish.mjs';
@@ -528,6 +529,120 @@ test('verifyRegistryPostPublish fails closed when npm view returns multiple dist
       /Expected exactly one dist document|refusing to guess/,
     );
     assert.equal(attempts, 2, 'Ambiguous dist response must exhaust bounded retries and fail closed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('queryRegistryIntegrity accepts npm 12.2.2 one-element array and rejects ambiguous multi-value responses', () => {
+  const integrity = 'sha512-' + 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const spec = '@vibress/studio-utils@0.1.0';
+
+  // npm 12.2.2 returns a one-element array for `dist.integrity --json`.
+  assert.deepEqual(
+    queryRegistryIntegrity(spec, {
+      runCommand: (_cmd, args) => {
+        assert.deepEqual(args, ['view', spec, 'dist.integrity', '--json']);
+        return { status: 0, stdout: JSON.stringify([integrity]), stderr: '' };
+      },
+    }),
+    { status: 'found', integrity },
+  );
+
+  // Legacy string output still works.
+  assert.deepEqual(
+    queryRegistryIntegrity(spec, {
+      runCommand: () => ({ status: 0, stdout: JSON.stringify(integrity), stderr: '' }),
+    }),
+    { status: 'found', integrity },
+  );
+
+  // Ambiguous multi-value response must fail closed, not pick the first element.
+  assert.throws(
+    () =>
+      queryRegistryIntegrity(spec, {
+        runCommand: () => ({ status: 0, stdout: JSON.stringify([integrity, integrity]), stderr: '' }),
+      }),
+    /Expected exactly one dist\.integrity value|refusing to guess/,
+  );
+
+  // Explicit auth/permission failures fail closed instead of being treated as not-found.
+  assert.throws(
+    () =>
+      queryRegistryIntegrity(spec, {
+        runCommand: () => ({
+          status: 1,
+          stdout: '',
+          stderr: 'npm error code E403\nnpm error 403 Forbidden - GET https://registry.npmjs.org/@vibress%2fstudio-utils - Forbidden',
+        }),
+      }),
+    /Failed to query npm registry integrity/,
+  );
+});
+
+test('publishVerifiedTarballs skips when npm 12.2.2 returns array integrity', () => {
+  const { dir, manifest } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+    { dir: 'studio-core', name: '@vibress/studio-core', version: '0.1.0' },
+  ]);
+
+  let publishCalls = 0;
+  try {
+    const { results } = publishVerifiedTarballs({
+      outDir: dir,
+      logger: { log: () => {} },
+      runCommand: (cmd, args) => {
+        if (cmd === 'npm' && args[0] === 'view') {
+          const entry = manifest.packages.find((p) => `${p.name}@${p.version}` === args[1]);
+          assert.ok(entry, `Unexpected spec: ${args[1]}`);
+          return { status: 0, stdout: JSON.stringify([entry.integrity]), stderr: '' };
+        }
+        if (cmd === 'npm' && args[0] === 'publish') {
+          publishCalls += 1;
+          return { status: 0, stdout: '+ published', stderr: '' };
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      },
+    });
+
+    assert.deepEqual(
+      results.map((r) => [r.name, r.action]),
+      [
+        ['@vibress/studio-utils', 'skipped'],
+        ['@vibress/studio-core', 'skipped'],
+      ],
+    );
+    assert.equal(publishCalls, 0, 'Must not republish when array integrity matches');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publishVerifiedTarballs fails closed on npm 12.2.2 array integrity mismatch', () => {
+  const { dir } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let publishCalled = false;
+  try {
+    assert.throws(
+      () =>
+        publishVerifiedTarballs({
+          outDir: dir,
+          logger: { log: () => {} },
+          runCommand: (cmd, args) => {
+            if (cmd === 'npm' && args[0] === 'view') {
+              return { status: 0, stdout: JSON.stringify(['sha512-WRONG==']), stderr: '' };
+            }
+            if (cmd === 'npm' && args[0] === 'publish') {
+              publishCalled = true;
+            }
+            return { status: 0, stdout: '', stderr: '' };
+          },
+        }),
+      /Integrity mismatch for already-published @vibress\/studio-utils@0\.1\.0/,
+    );
+    assert.equal(publishCalled, false, 'Must never publish after an array integrity mismatch');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
