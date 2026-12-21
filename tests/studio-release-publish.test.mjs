@@ -13,6 +13,7 @@ import {
   computePublishOrder,
   discoverStudioPackages,
   publishVerifiedTarballs,
+  queryRegistryIntegrity,
   verifyArtifacts,
   verifyRegistryPostPublish,
 } from '../scripts/studio-release-publish.mjs';
@@ -378,6 +379,270 @@ test('verifyRegistryPostPublish fails closed on integrity mismatch or missing pr
         }),
       /Post-publish provenance attestation missing/,
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verifyRegistryPostPublish retries bounded E404 propagation and then succeeds', () => {
+  const { dir, manifest } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let attempts = 0;
+  try {
+    const result = verifyRegistryPostPublish({
+      outDir: dir,
+      maxAttempts: 5,
+      retryDelayMs: 0,
+      sleep: () => {},
+      logger: { log: () => {} },
+      runCommand: () => {
+        attempts += 1;
+        if (attempts <= 3) {
+          // npm's E404 text can include a permission phrase even when the real
+          // cause is transient propagation; it must still be retried, not fail fast.
+          return {
+            status: 1,
+            stdout: '',
+            stderr:
+              'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@vibress%2fstudio-utils - Not found\nnpm error 404 The requested resource \'@vibress/studio-utils@0.1.0\' could not be found or you do not have permission to access it.',
+          };
+        }
+        return {
+          status: 0,
+          // npm 12.2.2 returns a one-element array for `npm view <exact-spec> dist --json`.
+          stdout: JSON.stringify([
+            {
+              integrity: manifest.packages[0].integrity,
+              attestations: {
+                url: 'https://registry.npmjs.org/-/npm/v1/attestations/@vibress%2fstudio-utils@0.1.0',
+                provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+              },
+            },
+          ]),
+          stderr: '',
+        };
+      },
+    });
+
+    assert.equal(result.verifiedCount, 1);
+    assert.equal(attempts, 4, 'Expected three E404 propagation retries then success');
+    assert.equal(result.verified[0].integrity, manifest.packages[0].integrity);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verifyRegistryPostPublish fails closed on persistent E404 after bounded retries', () => {
+  const { dir } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let attempts = 0;
+  try {
+    assert.throws(
+      () =>
+        verifyRegistryPostPublish({
+          outDir: dir,
+          maxAttempts: 4,
+          retryDelayMs: 0,
+          sleep: () => {},
+          logger: { log: () => {} },
+          runCommand: () => {
+            attempts += 1;
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@vibress%2fstudio-utils - Not found',
+            };
+          },
+        }),
+      /bounded attempts|E404|Refusing to treat/,
+    );
+    assert.equal(attempts, 4, 'Persistent E404 must exhaust the bounded retry window');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verifyRegistryPostPublish fails fast on explicit auth/permission errors', () => {
+  const { dir } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let attempts = 0;
+  try {
+    assert.throws(
+      () =>
+        verifyRegistryPostPublish({
+          outDir: dir,
+          maxAttempts: 5,
+          retryDelayMs: 0,
+          sleep: () => {},
+          logger: { log: () => {} },
+          runCommand: () => {
+            attempts += 1;
+            return {
+              status: 1,
+              stdout: '',
+              stderr: 'npm error code E403\nnpm error 403 Forbidden - GET https://registry.npmjs.org/@vibress%2fstudio-utils - Forbidden',
+            };
+          },
+        }),
+      /authorization\/permission|E403/,
+    );
+    assert.equal(attempts, 1, 'E403 must fail immediately without bounded retries');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verifyRegistryPostPublish fails closed when npm view returns multiple dist documents', () => {
+  const { dir, manifest } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let attempts = 0;
+  try {
+    assert.throws(
+      () =>
+        verifyRegistryPostPublish({
+          outDir: dir,
+          maxAttempts: 2,
+          retryDelayMs: 0,
+          sleep: () => {},
+          logger: { log: () => {} },
+          runCommand: () => {
+            attempts += 1;
+            const dist = {
+              integrity: manifest.packages[0].integrity,
+              attestations: {
+                url: 'https://registry.npmjs.org/-/npm/v1/attestations/@vibress%2fstudio-utils@0.1.0',
+                provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+              },
+            };
+            // Ambiguous multi-document response must not be guessed at.
+            return { status: 0, stdout: JSON.stringify([dist, dist]), stderr: '' };
+          },
+        }),
+      /Expected exactly one dist document|refusing to guess/,
+    );
+    assert.equal(attempts, 2, 'Ambiguous dist response must exhaust bounded retries and fail closed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('queryRegistryIntegrity accepts npm 12.2.2 one-element array and rejects ambiguous multi-value responses', () => {
+  const integrity = 'sha512-' + 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const spec = '@vibress/studio-utils@0.1.0';
+
+  // npm 12.2.2 returns a one-element array for `dist.integrity --json`.
+  assert.deepEqual(
+    queryRegistryIntegrity(spec, {
+      runCommand: (_cmd, args) => {
+        assert.deepEqual(args, ['view', spec, 'dist.integrity', '--json']);
+        return { status: 0, stdout: JSON.stringify([integrity]), stderr: '' };
+      },
+    }),
+    { status: 'found', integrity },
+  );
+
+  // Legacy string output still works.
+  assert.deepEqual(
+    queryRegistryIntegrity(spec, {
+      runCommand: () => ({ status: 0, stdout: JSON.stringify(integrity), stderr: '' }),
+    }),
+    { status: 'found', integrity },
+  );
+
+  // Ambiguous multi-value response must fail closed, not pick the first element.
+  assert.throws(
+    () =>
+      queryRegistryIntegrity(spec, {
+        runCommand: () => ({ status: 0, stdout: JSON.stringify([integrity, integrity]), stderr: '' }),
+      }),
+    /Expected exactly one dist\.integrity value|refusing to guess/,
+  );
+
+  // Explicit auth/permission failures fail closed instead of being treated as not-found.
+  assert.throws(
+    () =>
+      queryRegistryIntegrity(spec, {
+        runCommand: () => ({
+          status: 1,
+          stdout: '',
+          stderr: 'npm error code E403\nnpm error 403 Forbidden - GET https://registry.npmjs.org/@vibress%2fstudio-utils - Forbidden',
+        }),
+      }),
+    /Failed to query npm registry integrity/,
+  );
+});
+
+test('publishVerifiedTarballs skips when npm 12.2.2 returns array integrity', () => {
+  const { dir, manifest } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+    { dir: 'studio-core', name: '@vibress/studio-core', version: '0.1.0' },
+  ]);
+
+  let publishCalls = 0;
+  try {
+    const { results } = publishVerifiedTarballs({
+      outDir: dir,
+      logger: { log: () => {} },
+      runCommand: (cmd, args) => {
+        if (cmd === 'npm' && args[0] === 'view') {
+          const entry = manifest.packages.find((p) => `${p.name}@${p.version}` === args[1]);
+          assert.ok(entry, `Unexpected spec: ${args[1]}`);
+          return { status: 0, stdout: JSON.stringify([entry.integrity]), stderr: '' };
+        }
+        if (cmd === 'npm' && args[0] === 'publish') {
+          publishCalls += 1;
+          return { status: 0, stdout: '+ published', stderr: '' };
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      },
+    });
+
+    assert.deepEqual(
+      results.map((r) => [r.name, r.action]),
+      [
+        ['@vibress/studio-utils', 'skipped'],
+        ['@vibress/studio-core', 'skipped'],
+      ],
+    );
+    assert.equal(publishCalls, 0, 'Must not republish when array integrity matches');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('publishVerifiedTarballs fails closed on npm 12.2.2 array integrity mismatch', () => {
+  const { dir } = createFixtureArtifacts([
+    { dir: 'studio-utils', name: '@vibress/studio-utils', version: '0.1.0' },
+  ]);
+
+  let publishCalled = false;
+  try {
+    assert.throws(
+      () =>
+        publishVerifiedTarballs({
+          outDir: dir,
+          logger: { log: () => {} },
+          runCommand: (cmd, args) => {
+            if (cmd === 'npm' && args[0] === 'view') {
+              return { status: 0, stdout: JSON.stringify(['sha512-WRONG==']), stderr: '' };
+            }
+            if (cmd === 'npm' && args[0] === 'publish') {
+              publishCalled = true;
+            }
+            return { status: 0, stdout: '', stderr: '' };
+          },
+        }),
+      /Integrity mismatch for already-published @vibress\/studio-utils@0\.1\.0/,
+    );
+    assert.equal(publishCalled, false, 'Must never publish after an array integrity mismatch');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

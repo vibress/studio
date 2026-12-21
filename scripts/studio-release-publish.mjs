@@ -446,6 +446,35 @@ export function isNpmNotFoundError(result) {
 }
 
 /**
+ * Explicit npm authorization/permission failures. E404 is intentionally not
+ * classified here: npm uses E404 both for registry propagation not-found and
+ * for scoped-package access denials, and the propagation case must get a bounded
+ * retry. E404 is retried and fails closed if it persists; E401/E403 fail fast.
+ */
+export function isNpmAuthOrPermissionError(result) {
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  return /\bE40[13]\b/.test(combined);
+}
+
+/**
+ * Transient registry propagation/network failures that deserve a bounded retry.
+ * E404 is included because a freshly published version can be temporarily
+ * absent from a registry edge before metadata/attestation ingestion completes.
+ */
+export function isTransientRegistryError(result) {
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  if (/\bE404\b/.test(combined)) {
+    return true;
+  }
+  if (/\bE5\d{2}\b/.test(combined) || /\bHTTP\/?[0-9.]*\s+5[0-9]{2}\b/i.test(combined)) {
+    return true;
+  }
+  return /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|EPIPE|ENOTFOUND|ESOCKETTIMEDOUT|ERR_NETWORK|ERR_READING_PACKAGE_METADATA)\b/.test(
+    combined,
+  );
+}
+
+/**
  * Query npm registry for dist.integrity of <name>@<version>.
  * Returns { status: 'not_found' } ONLY on explicit E404; fails closed on all other errors.
  */
@@ -474,11 +503,18 @@ export function queryRegistryIntegrity(spec, options = {}) {
     throw new Error(`Failed to parse npm dist.integrity JSON for ${spec}: ${error.message}`);
   }
 
-  if (typeof parsed !== 'string' || !parsed.startsWith('sha512-')) {
-    throw new Error(`Invalid dist.integrity returned by npm for ${spec}: ${JSON.stringify(parsed)}`);
+  let integrity;
+  try {
+    integrity = normalizeSingleDocument(parsed, spec, 'dist.integrity value');
+  } catch (error) {
+    throw new Error(`Unexpected npm dist.integrity response for ${spec}: ${error.message}`);
   }
 
-  return { status: 'found', integrity: parsed };
+  if (typeof integrity !== 'string' || !integrity.startsWith('sha512-')) {
+    throw new Error(`Invalid dist.integrity returned by npm for ${spec}: ${JSON.stringify(integrity)}`);
+  }
+
+  return { status: 'found', integrity };
 }
 
 /**
@@ -567,15 +603,46 @@ export function hasValidProvenanceAttestation(dist) {
 }
 
 /**
+ * Normalize `npm view <exact-spec> <field> --json` output. npm has returned both
+ * a single value and a one-element array depending on version; never guess when
+ * more than one document is returned.
+ */
+function normalizeSingleDocument(parsed, spec, label) {
+  if (Array.isArray(parsed)) {
+    if (parsed.length !== 1) {
+      throw new Error(
+        `Expected exactly one ${label} for ${spec} from npm view, received ${parsed.length}; refusing to guess`,
+      );
+    }
+    return parsed[0];
+  }
+  return parsed;
+}
+
+function normalizeDistDocument(parsed, spec) {
+  return normalizeSingleDocument(parsed, spec, 'dist document');
+}
+
+/**
  * Post-publish verification against npm registry:
  * Verifies dist.integrity === entry.integrity and provenance attestation presence (dist.attestations)
  * for every package in studio-manifest.json.
+ *
+ * A freshly published version can be temporarily absent (E404) or unreachable
+ * (network/5xx) at a registry edge while metadata and provenance attestations
+ * propagate. That gets a bounded retry window. Integrity mismatches, explicit
+ * auth/permission failures (E401/E403), and persistent not-found/unreachable
+ * responses still fail closed.
  */
 export function verifyRegistryPostPublish(options = {}) {
   const outDir = path.resolve(options.outDir ?? 'release-artifacts');
   const runCommand = options.runCommand ?? defaultRunCommand;
-  const maxAttempts = options.maxAttempts ?? 4;
-  const retryDelayMs = options.retryDelayMs ?? 3000;
+  // Bounded read-after-write propagation window: 15 attempts with capped linear
+  // backoff is roughly 3.7 minutes of retries, enough for registry metadata and
+  // attestation ingestion without turning a persistent failure into an unbounded one.
+  const maxAttempts = options.maxAttempts ?? 15;
+  const retryDelayMs = options.retryDelayMs ?? 2000;
+  const maxRetryDelayMs = options.maxRetryDelayMs ?? 30000;
   const sleep = options.sleep ?? defaultSleep;
   const logger = options.logger ?? console;
 
@@ -585,21 +652,40 @@ export function verifyRegistryPostPublish(options = {}) {
   for (const entry of manifest.packages) {
     const spec = `${entry.name}@${entry.version}`;
     let lastError = null;
+    let lastResult = null;
     let verifiedDist = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const result = runCommand('npm', ['view', spec, 'dist', '--json']);
+      lastResult = result;
 
       if (result.status !== 0) {
+        if (isNpmAuthOrPermissionError(result)) {
+          throw new Error(
+            `Post-publish registry authorization/permission failure for ${spec} (exit ${result.status}); refusing to continue: ${result.stderr || result.stdout}`,
+          );
+        }
+
         lastError = new Error(
-          `Registry query failed for ${spec} (exit ${result.status}): ${result.stderr || result.stdout}`,
+          `Registry query failed for ${spec} (attempt ${attempt}/${maxAttempts}, exit ${result.status}): ${result.stderr || result.stdout}`,
         );
       } else {
         let dist;
         try {
-          dist = JSON.parse((result.stdout ?? '').trim());
+          const parsed = JSON.parse((result.stdout ?? '').trim());
+          dist = normalizeDistDocument(parsed, spec);
+          if (
+            !dist ||
+            typeof dist !== 'object' ||
+            Array.isArray(dist) ||
+            typeof dist.integrity !== 'string'
+          ) {
+            throw new Error(
+              `unexpected dist document shape: ${JSON.stringify(dist)?.slice(0, 500) ?? String(dist)}`,
+            );
+          }
         } catch (error) {
-          lastError = new Error(`Invalid dist JSON from registry for ${spec}: ${error.message}`);
+          lastError = new Error(`Invalid dist JSON from registry for ${spec} (attempt ${attempt}/${maxAttempts}): ${error.message}`);
           dist = null;
         }
 
@@ -613,7 +699,7 @@ export function verifyRegistryPostPublish(options = {}) {
 
           if (!hasValidProvenanceAttestation(dist)) {
             lastError = new Error(
-              `Post-publish provenance attestation missing for ${spec} (dist.attestations=${JSON.stringify(dist.attestations ?? null)})`,
+              `Post-publish provenance attestation missing for ${spec} (attempt ${attempt}/${maxAttempts}, dist.attestations=${JSON.stringify(dist.attestations ?? null)})`,
             );
           } else {
             verifiedDist = dist;
@@ -623,12 +709,20 @@ export function verifyRegistryPostPublish(options = {}) {
       }
 
       if (attempt < maxAttempts) {
-        sleep(retryDelayMs * attempt);
+        sleep(Math.min(retryDelayMs * attempt, maxRetryDelayMs));
       }
     }
 
     if (!verifiedDist) {
-      throw lastError ?? new Error(`Post-publish verification failed for ${spec}`);
+      if (lastResult && isTransientRegistryError(lastResult)) {
+        throw new Error(
+          `Post-publish verification failed for ${spec} after ${maxAttempts} bounded attempts: registry still returned E404/transient propagation or remained unreachable. Refusing to treat ${spec} as published/verified. Last error: ${lastError?.message ?? 'unknown'}`,
+        );
+      }
+
+      throw new Error(
+        `Post-publish verification failed for ${spec} after ${maxAttempts} attempts. Last error: ${lastError?.message ?? 'unknown'}`,
+      );
     }
 
     logger.log(
